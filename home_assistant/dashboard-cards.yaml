@@ -1,0 +1,209 @@
+# Home Assistant Dashboard Cards for UDM Pro Rule Manager
+# Copy these card configurations into your dashboard YAML or use the UI editor
+
+# Basic Toggle Card
+type: entities
+title: UDM Pro App Blocking
+entities:
+  - entity: input_boolean.udm_rule_blocking
+    name: App Blocking
+    icon: mdi:shield-check
+  - entity: sensor.udm_rule_status
+    name: Current Status
+    icon: mdi:information-outline
+
+---
+
+# Advanced Control Card with Rule Selection
+type: vertical-stack
+cards:
+  - type: entities
+    title: UDM Pro Rule Management
+    entities:
+      - entity: input_select.udm_rule_selector
+        name: Select Rule
+      - entity: input_boolean.udm_rule_blocking
+        name: Enable Selected Rule
+      - entity: sensor.udm_rule_status
+        name: Status
+  - type: horizontal-stack
+    cards:
+      - type: button
+        entity: input_boolean.udm_rule_blocking
+        name: Enable
+        icon: mdi:shield-check
+        tap_action:
+          action: call-service
+          service: input_boolean.turn_on
+          target:
+            entity_id: input_boolean.udm_rule_blocking
+      - type: button
+        entity: input_boolean.udm_rule_blocking
+        name: Disable
+        icon: mdi:shield-off
+        tap_action:
+          action: call-service
+          service: input_boolean.turn_off
+          target:
+            entity_id: input_boolean.udm_rule_blocking
+
+---
+
+# Multiple Rules Dashboard
+type: grid
+columns: 2
+square: false
+cards:
+  - type: button
+    entity: input_boolean.udm_rule_gaming
+    name: Gaming
+    icon: mdi:gamepad-variant
+    show_state: true
+    tap_action:
+      action: toggle
+  - type: button
+    entity: input_boolean.udm_rule_social
+    name: Social Media
+    icon: mdi:account-group
+    show_state: true
+    tap_action:
+      action: toggle
+  - type: button
+    entity: input_boolean.udm_rule_blocking
+    name: Streaming
+    icon: mdi:netflix
+    show_state: true
+    tap_action:
+      action: toggle
+  - type: entities
+    entities:
+      - entity: sensor.udm_rule_status
+        name: Overall Status
+        icon: mdi:shield-check
+
+---
+
+# Compact Status Card
+type: glance
+title: Network Controls
+entities:
+  - entity: input_boolean.udm_rule_blocking
+    name: App Blocking
+  - entity: sensor.udm_rule_status
+    name: Status
+  - entity: input_select.udm_rule_selector
+    name: Active Rule
+columns: 3
+
+---
+
+# Detailed Status Card with Actions
+type: custom:mushroom-entity-card
+entity: input_boolean.udm_rule_blocking
+name: UDM Pro App Blocking
+icon: mdi:shield-check
+layout: horizontal
+primary_info: name
+secondary_info: state
+tap_action:
+  action: more-info
+hold_action:
+  action: toggle
+double_tap_action:
+  action: call-service
+  service: shell_command.udm_rule_status
+
+---
+
+# Timeline Card (requires custom:timeline-card)
+type: custom:timeline-card
+title: UDM Rule Activity
+entities:
+  - entity: input_boolean.udm_rule_blocking
+    name: App Blocking
+    icon: mdi:shield-check
+  - entity: sensor.udm_rule_status
+    name: Rule Status
+    icon: mdi:information
+
+---
+
+# Picture Elements Card (for visual network map)
+type: picture-elements
+image: /local/network-diagram.png  # Add your network diagram
+elements:
+  - type: state-badge
+    entity: input_boolean.udm_rule_blocking
+    style:
+      top: 20%
+      left: 50%
+  - type: state-label
+    entity: sensor.udm_rule_status
+    style:
+      top: 80%
+      left: 50%
+      color: white
+      background-color: rgba(0,0,0,0.5)
+      border-radius: 5px
+      padding: 5px
+
+---
+
+# Mini Graph Card (requires custom:mini-graph-card)
+type: custom:mini-graph-card
+name: UDM Rule Status History
+entity: sensor.udm_rule_status
+show:
+  graph: line
+  state: true
+  name: true
+hours_to_show: 24
+points_per_hour: 4
+
+---
+
+# Conditional Card (only shows when rules are active)
+type: conditional
+conditions:
+  - entity: sensor.udm_rule_status
+    state: "Active"
+card:
+  type: markdown
+  content: |
+    ## ⚠️ App Blocking Active
+    
+    **Current Rule:** {{ states('input_select.udm_rule_selector') }}
+    
+    **Status:** {{ states('sensor.udm_rule_status') }}
+    
+    **Last Updated:** {{ states.sensor.udm_rule_status.last_updated | as_timestamp | timestamp_custom('%H:%M') }}
+    
+    Network access restrictions are currently enforced.
+
+---
+
+# Quick Action Buttons
+type: horizontal-stack
+cards:
+  - type: button
+    name: Gaming Time
+    icon: mdi:gamepad-variant
+    tap_action:
+      action: call-service
+      service: shell_command.udm_rule_disable
+      data:
+        rule: "Block Gaming"
+  - type: button
+    name: Study Mode
+    icon: mdi:book-open-page-variant
+    tap_action:
+      action: call-service
+      service: shell_command.udm_rule_enable
+      data:
+        rule: "Block Social Media"
+  - type: button
+    name: Bedtime
+    icon: mdi:sleep
+    tap_action:
+      action: call-service
+      service: shell_command.udm_rule_enable

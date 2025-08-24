@@ -1,0 +1,50 @@
+# Home Assistant Configuration for UDM Pro Rule Manager
+# Add these sections to your existing /config/configuration.yaml
+
+# Shell commands for UDM Pro rule management
+# Note: UDM Pro should be at 192.168.1.1, Home Assistant at 192.168.1.12
+shell_command:
+  udm_rule_enable: "UDM_HOST=192.168.1.1 python3 /config/udm_rule_manager.py enable"
+  udm_rule_disable: "UDM_HOST=192.168.1.1 python3 /config/udm_rule_manager.py disable"
+  udm_rule_toggle: "UDM_HOST=192.168.1.1 python3 /config/udm_rule_manager.py toggle"
+  udm_rule_status: "UDM_HOST=192.168.1.1 python3 /config/udm_rule_manager.py status"
+  
+  # For specific rules (uncomment and modify as needed)
+  # udm_rule_enable_gaming: "UDM_HOST=192.168.1.1 python3 /config/udm_rule_manager.py enable --rule 'Block Gaming'"
+  # udm_rule_disable_gaming: "UDM_HOST=192.168.1.1 python3 /config/udm_rule_manager.py disable --rule 'Block Gaming'"
+  # udm_rule_enable_social: "UDM_HOST=192.168.1.1 python3 /config/udm_rule_manager.py enable --rule 'Block Social Media'"
+  # udm_rule_disable_social: "UDM_HOST=192.168.1.1 python3 /config/udm_rule_manager.py disable --rule 'Block Social Media'"
+
+# Input boolean for rule state tracking
+input_boolean:
+  udm_rule_blocking:
+    name: "UDM Pro App Blocking"
+    icon: mdi:shield-check
+  
+  # Additional rule controls (uncomment as needed)
+  # udm_rule_gaming:
+  #   name: "Block Gaming"
+  #   icon: mdi:gamepad-variant
+  # udm_rule_social:
+  #   name: "Block Social Media"
+  #   icon: mdi:account-group
+
+# Optional: Input select for choosing which rule to manage
+input_select:
+  udm_rule_selector:
+    name: "Select Rule"
+    options:
+      - "Block Mangas"
+      - "Block Gaming" 
+      - "Block Social Media"
+      - "Block Streaming"
+    initial: "Block Mangas"
+    icon: mdi:shield-check
+
+# Optional: Sensors to track rule status
+sensor:
+  - platform: command_line
+    name: "UDM Rule Status"
+    command: "UDM_HOST=192.168.1.1 python3 /config/udm_rule_manager.py status 2>/dev/null | grep -o 'Active\\|Inactive' || echo 'Unknown'"
+    scan_interval: 60
+    icon: mdi:shield-check

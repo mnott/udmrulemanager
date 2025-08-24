@@ -1,0 +1,147 @@
+# Home Assistant Automations for UDM Pro Rule Manager
+# Add these to your automations.yaml or through the UI
+
+- id: udm_rule_toggle_automation
+  alias: "UDM Pro - Toggle App Blocking"
+  description: "Toggle UDM Pro app blocking when input_boolean changes"
+  trigger:
+    - platform: state
+      entity_id: input_boolean.udm_rule_blocking
+  action:
+    - choose:
+        - conditions:
+            - condition: state
+              entity_id: input_boolean.udm_rule_blocking
+              state: 'on'
+          sequence:
+            - service: shell_command.udm_rule_enable
+            - service: notify.persistent_notification
+              data:
+                title: "UDM Pro Rules"
+                message: "App blocking enabled"
+        - conditions:
+            - condition: state
+              entity_id: input_boolean.udm_rule_blocking
+              state: 'off'
+          sequence:
+            - service: shell_command.udm_rule_disable
+            - service: notify.persistent_notification
+              data:
+                title: "UDM Pro Rules"
+                message: "App blocking disabled"
+
+- id: udm_specific_rule_toggle
+  alias: "UDM Pro - Toggle Specific Rule"
+  description: "Toggle specific rule based on input_select"
+  trigger:
+    - platform: state
+      entity_id: input_boolean.udm_rule_gaming
+    - platform: state
+      entity_id: input_boolean.udm_rule_social
+  action:
+    - variables:
+        rule_name: >
+          {% if trigger.entity_id == 'input_boolean.udm_rule_gaming' %}
+            Block Gaming
+          {% elif trigger.entity_id == 'input_boolean.udm_rule_social' %}
+            Block Social Media
+          {% endif %}
+        command: >
+          {% if trigger.to_state.state == 'on' %}
+            UDM_HOST=192.168.1.1 python3 /config/udm_rule_manager.py enable --rule "{{ rule_name }}"
+          {% else %}
+            UDM_HOST=192.168.1.1 python3 /config/udm_rule_manager.py disable --rule "{{ rule_name }}"
+          {% endif %}
+    - service: shell_command.run_command
+      data:
+        command: "{{ command }}"
+
+- id: udm_scheduled_enable
+  alias: "UDM Pro - Scheduled Enable (Bedtime)"
+  description: "Enable app blocking at bedtime"
+  trigger:
+    - platform: time
+      at: "21:00:00"
+  condition:
+    - condition: state
+      entity_id: input_boolean.udm_rule_blocking
+      state: 'off'
+  action:
+    - service: input_boolean.turn_on
+      entity_id: input_boolean.udm_rule_blocking
+    - service: notify.mobile_app_your_phone
+      data:
+        title: "Bedtime Mode"
+        message: "App blocking enabled for the night"
+
+- id: udm_scheduled_disable
+  alias: "UDM Pro - Scheduled Disable (Morning)"
+  description: "Disable app blocking in the morning"
+  trigger:
+    - platform: time
+      at: "07:00:00"
+  condition:
+    - condition: state
+      entity_id: input_boolean.udm_rule_blocking
+      state: 'on'
+  action:
+    - service: input_boolean.turn_off
+      entity_id: input_boolean.udm_rule_blocking
+    - service: notify.mobile_app_your_phone
+      data:
+        title: "Good Morning"
+        message: "App blocking disabled for the day"
+
+- id: udm_weekend_disable
+  alias: "UDM Pro - Weekend Mode"
+  description: "Disable strict rules on weekends"
+  trigger:
+    - platform: time
+      at: "09:00:00"
+  condition:
+    - condition: time
+      weekday:
+        - sat
+        - sun
+    - condition: state
+      entity_id: input_boolean.udm_rule_blocking
+      state: 'on'
+  action:
+    - service: input_boolean.turn_off
+      entity_id: input_boolean.udm_rule_blocking
+    - service: notify.persistent_notification
+      data:
+        title: "Weekend Mode"
+        message: "App blocking disabled for weekend relaxation"
+
+- id: udm_status_sync
+  alias: "UDM Pro - Sync Status"
+  description: "Sync Home Assistant state with actual UDM Pro rule status"
+  trigger:
+    - platform: homeassistant
+      event: start
+    - platform: time_pattern
+      minutes: "/5"  # Check every 5 minutes
+  action:
+    - service: homeassistant.update_entity
+      entity_id: sensor.udm_rule_status
+    - delay: '00:00:02'
+    - choose:
+        - conditions:
+            - condition: template
+              value_template: "{{ states('sensor.udm_rule_status') == 'Active' }}"
+            - condition: state
+              entity_id: input_boolean.udm_rule_blocking
+              state: 'off'
+          sequence:
+            - service: input_boolean.turn_on
+              entity_id: input_boolean.udm_rule_blocking
+        - conditions:
+            - condition: template
+              value_template: "{{ states('sensor.udm_rule_status') == 'Inactive' }}"
+            - condition: state
+              entity_id: input_boolean.udm_rule_blocking
+              state: 'on'
+          sequence:
+            - service: input_boolean.turn_off
+              entity_id: input_boolean.udm_rule_blocking
