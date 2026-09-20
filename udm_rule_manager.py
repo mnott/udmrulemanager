@@ -75,7 +75,9 @@ Set these environment variables to customize the tool:
 
 ```bash
 export UDM_HOST="192.168.1.1"              # Your UDM Pro IP address
+export UDM_SSH_KEY="/config/.ssh/udm_id_rsa"  # optional identity file
 export DEFAULT_RULE_NAME="Block Mangas"     # Default rule to manage
+export DNS_BLOCK_RULE_NAME="Block Mangas"   # Rule coupled to the DNS blocklist flag
 ```
 
 ### Configuration File (Optional)
@@ -135,13 +137,16 @@ Copy `udm_rule_manager.py` to your Home Assistant `/config` directory.
 ### Step 2: Configure Shell Commands
 Add to `/config/configuration.yaml`:
 
+The container's `/root/.ssh` does not persist across restarts, so the SSH key must live under
+`/config` and be passed via `UDM_SSH_KEY` on every invocation.
+
 ```yaml
 # Shell commands for UDM Pro rule management
 shell_command:
-  udm_rule_enable: "python3 /config/udm_rule_manager.py enable"
-  udm_rule_disable: "python3 /config/udm_rule_manager.py disable"
-  udm_rule_toggle: "python3 /config/udm_rule_manager.py toggle"
-  udm_rule_status: "python3 /config/udm_rule_manager.py status"
+  udm_rule_enable: "UDM_SSH_KEY=/config/.ssh/udm_id_rsa python3 /config/udm_rule_manager.py enable"
+  udm_rule_disable: "UDM_SSH_KEY=/config/.ssh/udm_id_rsa python3 /config/udm_rule_manager.py disable"
+  udm_rule_toggle: "UDM_SSH_KEY=/config/.ssh/udm_id_rsa python3 /config/udm_rule_manager.py toggle"
+  udm_rule_status: "UDM_SSH_KEY=/config/.ssh/udm_id_rsa python3 /config/udm_rule_manager.py status"
 ```
 
 ### Step 3: Create Input Boolean
@@ -278,6 +283,25 @@ export DEFAULT_RULE_NAME="Block Mangas"
 - No credentials stored in the script
 - All communications encrypted via SSH
 
+## DNS Blocklist Coupling
+
+A self-healing script (`/mnt/data/dns-pin/apply-dns-pin.sh`) on the UDM Pro maintains dnsmasq
+overrides and applies a LAN-wide DNS blocklist (`/mnt/data/dns-pin/blocklist.txt`) only while the
+flag file `/mnt/data/dns-pin/blocklist.enabled` exists. A systemd timer re-runs the script every
+10 seconds, so the flag is picked up on its own within that window; `enable`/`disable` also run
+the apply script immediately over SSH for an instant switch.
+
+The rule named by `DNS_BLOCK_RULE_NAME` (defaults to the same value as `DEFAULT_RULE_NAME`,
+"Block Mangas") is coupled to this flag: enabling that rule touches the flag, disabling it removes
+the flag, and both run the apply script. This sync also runs when the rule is already in the
+requested state, so the DNS side cannot drift from the rule. Other rules are not affected.
+Relevant environment variables:
+
+```bash
+export DNS_BLOCK_RULE_NAME="Block Mangas"   # Rule coupled to the DNS blocklist flag
+export DNS_PIN_DIR="/mnt/data/dns-pin"      # Directory holding the flag file and apply script
+```
+
 ## Support
 
 ### Getting Help
@@ -337,8 +361,13 @@ app = typer.Typer(
 #
 import os
 UDM_HOST = os.getenv("UDM_HOST", "192.168.1.1")
+UDM_SSH_KEY = os.getenv("UDM_SSH_KEY")
 DEFAULT_RULE_NAME = os.getenv("DEFAULT_RULE_NAME", "Block Mangas")
 # DEFAULT_RULE_ID removed - we use rule names now
+DNS_BLOCK_RULE_NAME = os.getenv("DNS_BLOCK_RULE_NAME", "Block Mangas")
+DNS_PIN_DIR = os.getenv("DNS_PIN_DIR", "/mnt/data/dns-pin")
+DNS_BLOCK_FLAG = f"{DNS_PIN_DIR}/blocklist.enabled"
+DNS_PIN_APPLY = f"{DNS_PIN_DIR}/apply-dns-pin.sh"
 
 class RuleMode(str, Enum):
     """Rule scheduling modes"""
@@ -351,18 +380,28 @@ class RuleMode(str, Enum):
 #
 # MongoDB Helper Functions
 #
-def execute_mongo_command(command: str) -> str:
-    """Execute a MongoDB command on the UDM Pro"""
-    # Build the SSH command (without --eval, we'll pipe the command via stdin)
-    ssh_cmd = [
+def ssh_base_args() -> List[str]:
+    """Build the common SSH argument list, adding an identity file if UDM_SSH_KEY is set"""
+    if UDM_SSH_KEY and not os.path.isfile(UDM_SSH_KEY):
+        console.print(f"[red]SSH identity file not found:[/red] {UDM_SSH_KEY}")
+        raise typer.Exit(1)
+
+    args = [
         "ssh",
         "-o", "LogLevel=ERROR",
         "-o", "ForwardX11=no",
         "-o", "StrictHostKeyChecking=no",
         "-o", "UserKnownHostsFile=/dev/null",
-        f"root@{UDM_HOST}",
-        "/usr/bin/mongo --port 27117 --quiet"
     ]
+    if UDM_SSH_KEY:
+        args += ["-i", UDM_SSH_KEY, "-o", "IdentitiesOnly=yes"]
+    args.append(f"root@{UDM_HOST}")
+    return args
+
+def execute_mongo_command(command: str) -> str:
+    """Execute a MongoDB command on the UDM Pro"""
+    # Build the SSH command (without --eval, we'll pipe the command via stdin)
+    ssh_cmd = ssh_base_args() + ["/usr/bin/mongo --port 27117 --quiet"]
 
     try:
         # Execute with the command as stdin input
@@ -383,6 +422,44 @@ def execute_mongo_command(command: str) -> str:
     except Exception as e:
         console.print(f"[red]SSH connection failed:[/red] {e}")
         raise typer.Exit(1)
+
+def execute_ssh_command(command: str, timeout: int = 20) -> subprocess.CompletedProcess:
+    """Execute an arbitrary shell command on the UDM Pro via SSH"""
+    ssh_cmd = ssh_base_args() + [command]
+    try:
+        return subprocess.run(ssh_cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        return subprocess.CompletedProcess(ssh_cmd, returncode=1, stdout="", stderr=str(e))
+    except Exception as e:
+        return subprocess.CompletedProcess(ssh_cmd, returncode=1, stdout="", stderr=str(e))
+
+def get_dns_blocklist_status() -> Optional[bool]:
+    """Check whether the DNS blocklist flag file exists on the UDM Pro"""
+    result = execute_ssh_command(f"test -f {DNS_BLOCK_FLAG}")
+    if result.returncode not in (0, 1):
+        return None
+    return result.returncode == 0
+
+def set_dns_blocklist(enabled: bool) -> bool:
+    """Enable or disable the DNS blocklist by touching/removing the flag file and re-applying"""
+    if enabled:
+        cmd = f"touch {DNS_BLOCK_FLAG} && {DNS_PIN_APPLY}"
+    else:
+        cmd = f"rm -f {DNS_BLOCK_FLAG} && {DNS_PIN_APPLY}"
+
+    result = execute_ssh_command(cmd)
+    if result.returncode == 0:
+        console.print(f"[green]DNS blocklist {'enabled' if enabled else 'disabled'}[/green]")
+        return True
+    else:
+        console.print(f"[red]Failed to {'enable' if enabled else 'disable'} DNS blocklist:[/red] {result.stderr.strip()}")
+        return False
+
+def sync_dns_blocklist(rule: str, enabled: bool) -> None:
+    """Keep the DNS blocklist in sync with the coupled app-block rule"""
+    if rule != DNS_BLOCK_RULE_NAME:
+        return
+    set_dns_blocklist(enabled)
 
 def get_all_rules() -> List[Dict[str, Any]]:
     """Get all app blocking rules from the UDM Pro"""
@@ -584,6 +661,7 @@ def enable(
 
     if current_status.get('mode') == 'ALWAYS':
         console.print(f"[yellow]ℹ️  '{rule}' is already enabled[/yellow]")
+        sync_dns_blocklist(rule, True)
         return
 
     # Update rule
@@ -592,6 +670,7 @@ def enable(
 
     if success:
         console.print(f"[green]✅ Successfully enabled '{rule}'[/green]")
+        sync_dns_blocklist(rule, True)
     else:
         console.print(f"[red]❌ Failed to enable '{rule}'[/red]")
         raise typer.Exit(1)
@@ -621,6 +700,7 @@ def disable(
     current_mode = current_status.get('mode')
     if current_mode != 'ALWAYS':
         console.print(f"[yellow]ℹ️  '{rule}' is already disabled (mode: {current_mode})[/yellow]")
+        sync_dns_blocklist(rule, False)
         return
 
     # Update rule
@@ -630,6 +710,7 @@ def disable(
     if success:
         console.print(f"[green]✅ Successfully disabled '{rule}'[/green]")
         console.print("[dim]Rule scheduled for 2036 (effectively disabled)[/dim]")
+        sync_dns_blocklist(rule, False)
     else:
         console.print(f"[red]❌ Failed to disable '{rule}'[/red]")
         raise typer.Exit(1)
@@ -673,6 +754,14 @@ def status(
     if 'scheduled_date' in status_info:
         scheduled = datetime.fromisoformat(status_info['scheduled_date'].replace('Z', '+00:00'))
         status_text += f"[bold]Scheduled:[/bold] {scheduled.strftime('%Y-%m-%d %H:%M')}\n"
+
+    if rule == DNS_BLOCK_RULE_NAME:
+        with console.status(f"[bold blue]Checking DNS blocklist..."):
+            dns_active = get_dns_blocklist_status()
+        if dns_active is None:
+            status_text += "[bold]DNS blocklist:[/bold] [red]⚠️  Unknown (SSH failed)[/red]\n"
+        else:
+            status_text += f"[bold]DNS blocklist:[/bold] {'✅ Active' if dns_active else '❌ Off'}\n"
 
     panel = Panel(
         status_text.strip(),
